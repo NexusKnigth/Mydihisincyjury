@@ -31,61 +31,55 @@ jobs:
         id: project
         shell: bash
         run: |
-          echo "Buscando archivos del juego..."
-
-          find . -maxdepth 7 \
-            \( -name node_modules -o -name .git \) -prune \
-            -o -name index.html -print
-
-          DIR=""
-
-          while IFS= read -r -d '' file; do
-            candidate="$(dirname "$file")"
-
-            if [ -f "$candidate/package.json" ]; then
-              DIR="$candidate"
-              break
-            fi
-          done < <(
+          mapfile -d '' FILES < <(
             find . -maxdepth 7 \
-              \( -name node_modules -o -name .git \) -prune \
+              \( -name node_modules -o -name .git -o -name android \) -prune \
               -o -name index.html -print0
           )
 
+          DIR=""
+
+          for file in "${FILES[@]}"; do
+            candidate="$(dirname "$file")"
+
+            if [ -f "$candidate/package.json" ] && \
+               [ -f "$candidate/js/main.js" ] && \
+               [ -f "$candidate/data/world-map.js" ]; then
+              DIR="$candidate"
+              break
+            fi
+          done
+
           if [ -z "$DIR" ]; then
-            echo "No se encontró el proyecto."
-            find . -maxdepth 5 -type f | head -200
+            echo "::error::No se encontró el proyecto completo."
             exit 1
           fi
 
-          echo "Proyecto localizado: $DIR"
+          echo "Proyecto: $DIR"
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
       - name: Diagnosticar estructura
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
-          echo "Directorio:"
-          pwd
-
-          echo "Archivos:"
-          find . -maxdepth 3 -type f | sort | head -300
-
           for FILE in \
             package.json \
             index.html \
             css/styles.css \
             js/main.js \
-            data/world-map.js
+            js/ui-menu.js \
+            data/world-map.js \
+            data/atlas-assets.js \
+            data/war-data.js \
+            data/extras.js \
+            data/historia.js \
+            data/historia-ciudades.js
           do
-            if [ -f "$FILE" ]; then
-              echo "OK: $FILE"
-            else
-              echo "FALTA: $FILE"
-            fi
+            test -s "$FILE" || {
+              echo "::error::Falta $FILE"
+              exit 1
+            }
+            echo "OK: $FILE"
           done
-
-          test -f package.json
-          test -f index.html
 
       - name: Instalar dependencias
         working-directory: ${{ steps.project.outputs.dir }}
@@ -122,17 +116,34 @@ jobs:
           cp node_modules/pako/dist/pako.min.js \
             www/vendor/pako.min.js
 
-          test -s www/index.html
-          test -s www/vendor/three.min.js
-          test -s www/vendor/pako.min.js
+          for FILE in \
+            index.html \
+            css/styles.css \
+            js/main.js \
+            js/ui-menu.js \
+            data/world-map.js \
+            data/atlas-assets.js \
+            data/war-data.js \
+            data/extras.js \
+            data/historia.js \
+            data/historia-ciudades.js \
+            vendor/three.min.js \
+            vendor/pako.min.js
+          do
+            test -s "www/$FILE" || {
+              echo "::error::Falta www/$FILE"
+              exit 1
+            }
+            echo "PREPARADO: $FILE"
+          done
 
-          echo "Archivos preparados:"
-          find www -maxdepth 3 -type f | sort
+          echo "Todos los archivos web están preparados."
 
       - name: Configurar Capacitor
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
-          if [ ! -f capacitor.config.json ]; then
+          if [ ! -f capacitor.config.json ] && \
+             [ ! -f capacitor.config.ts ]; then
             npx cap init "Mundo 4399KM" \
               com.nexusnk.mundo \
               --web-dir www
@@ -144,11 +155,63 @@ jobs:
 
           npx cap sync android
 
+      - name: Verificar archivos dentro de Android
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          ASSETS="android/app/src/main/assets/public"
+
+          for FILE in \
+            index.html \
+            css/styles.css \
+            js/main.js \
+            js/ui-menu.js \
+            data/world-map.js \
+            data/atlas-assets.js \
+            data/war-data.js \
+            data/extras.js \
+            data/historia.js \
+            data/historia-ciudades.js \
+            vendor/three.min.js \
+            vendor/pako.min.js
+          do
+            test -s "$ASSETS/$FILE" || {
+              echo "::error::No se empaquetó $FILE"
+              exit 1
+            }
+            echo "ANDROID OK: $FILE"
+          done
+
       - name: Compilar APK
         working-directory: ${{ steps.project.outputs.dir }}/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
+
+      - name: Verificar APK final
+        working-directory: ${{ steps.project.outputs.dir }}
+        run: |
+          APK="android/app/build/outputs/apk/debug/app-debug.apk"
+
+          test -s "$APK"
+
+          unzip -l "$APK" > apk_contents.txt
+
+          for FILE in \
+            assets/public/index.html \
+            assets/public/js/main.js \
+            assets/public/data/world-map.js \
+            assets/public/css/styles.css \
+            assets/public/vendor/three.min.js \
+            assets/public/vendor/pako.min.js
+          do
+            grep -Fq "$FILE" apk_contents.txt || {
+              echo "::error::Falta en APK: $FILE"
+              exit 1
+            }
+            echo "APK OK: $FILE"
+          done
+
+          echo "APK COMPLETA."
 
       - name: Publicar APK
         uses: actions/upload-artifact@v4
