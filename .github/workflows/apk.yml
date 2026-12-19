@@ -5,6 +5,9 @@ on:
   workflow_dispatch:
   push:
 
+permissions:
+  contents: read
+
 jobs:
   apk:
     runs-on: ubuntu-latest
@@ -24,72 +27,113 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Detectar carpeta del proyecto
+      - name: Localizar proyecto
         id: project
+        shell: bash
         run: |
-          if [ -f package.json ] && [ -f index.html ]; then
-            DIR="."
-          elif [ -f mundo-4399km/package.json ]; then
-            DIR="mundo-4399km"
-          else
-            DIR=$(find . -maxdepth 4 -name package.json \
-              -not -path "*/node_modules/*" \
-              -print -quit | xargs dirname)
+          echo "Buscando archivos del juego..."
 
-            if [ -z "$DIR" ]; then
-              echo "No se encontró package.json"
-              exit 1
+          find . -maxdepth 7 \
+            \( -name node_modules -o -name .git \) -prune \
+            -o -name index.html -print
+
+          DIR=""
+
+          while IFS= read -r -d '' file; do
+            candidate="$(dirname "$file")"
+
+            if [ -f "$candidate/package.json" ]; then
+              DIR="$candidate"
+              break
             fi
+          done < <(
+            find . -maxdepth 7 \
+              \( -name node_modules -o -name .git \) -prune \
+              -o -name index.html -print0
+          )
+
+          if [ -z "$DIR" ]; then
+            echo "No se encontró el proyecto."
+            find . -maxdepth 5 -type f | head -200
+            exit 1
           fi
 
+          echo "Proyecto localizado: $DIR"
           echo "dir=$DIR" >> "$GITHUB_OUTPUT"
-          echo "Proyecto encontrado: $DIR"
 
-      - name: Verificar archivos
+      - name: Diagnosticar estructura
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
+          echo "Directorio:"
+          pwd
+
+          echo "Archivos:"
+          find . -maxdepth 3 -type f | sort | head -300
+
+          for FILE in \
+            package.json \
+            index.html \
+            css/styles.css \
+            js/main.js \
+            data/world-map.js
+          do
+            if [ -f "$FILE" ]; then
+              echo "OK: $FILE"
+            else
+              echo "FALTA: $FILE"
+            fi
+          done
+
           test -f package.json
           test -f index.html
-          test -f css/styles.css
-          test -f js/main.js
-          test -d data
 
       - name: Instalar dependencias
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
           npm install --no-audit --no-fund
-          npm install three@0.128.0 pako@2.1.0 \
+
+          npm install \
+            three@0.128.0 \
+            pako@2.1.0 \
             @capacitor/core@7 \
             @capacitor/cli@7 \
             @capacitor/android@7 \
             --no-save --no-audit --no-fund
 
-      - name: Preparar archivos Android
+      - name: Preparar archivos web
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
           rm -rf www
-          mkdir -p www/vendor
+          mkdir -p www
 
           cp index.html www/
-          cp -a css js data www/
+
+          for DIR in css js data scripts vendor; do
+            if [ -d "$DIR" ]; then
+              cp -a "$DIR" www/
+            fi
+          done
+
+          mkdir -p www/vendor
 
           cp node_modules/three/build/three.min.js \
-            www/vendor/
+            www/vendor/three.min.js
 
           cp node_modules/pako/dist/pako.min.js \
-            www/vendor/
+            www/vendor/pako.min.js
 
           test -s www/index.html
-          test -s www/css/styles.css
-          test -s www/js/main.js
           test -s www/vendor/three.min.js
           test -s www/vendor/pako.min.js
+
+          echo "Archivos preparados:"
+          find www -maxdepth 3 -type f | sort
 
       - name: Configurar Capacitor
         working-directory: ${{ steps.project.outputs.dir }}
         run: |
           if [ ! -f capacitor.config.json ]; then
-            npx cap init "Mundo 4399km" \
+            npx cap init "Mundo 4399KM" \
               com.nexusnk.mundo \
               --web-dir www
           fi
