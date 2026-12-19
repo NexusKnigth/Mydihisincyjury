@@ -1,7 +1,9 @@
 
 name: Build APK
 
-on: [workflow_dispatch, push]
+on:
+  workflow_dispatch:
+  push:
 
 jobs:
   apk:
@@ -22,7 +24,29 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Verificar estructura
+      - name: Detectar carpeta del proyecto
+        id: project
+        run: |
+          if [ -f package.json ] && [ -f index.html ]; then
+            DIR="."
+          elif [ -f mundo-4399km/package.json ]; then
+            DIR="mundo-4399km"
+          else
+            DIR=$(find . -maxdepth 4 -name package.json \
+              -not -path "*/node_modules/*" \
+              -print -quit | xargs dirname)
+
+            if [ -z "$DIR" ]; then
+              echo "No se encontró package.json"
+              exit 1
+            fi
+          fi
+
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
+          echo "Proyecto encontrado: $DIR"
+
+      - name: Verificar archivos
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           test -f package.json
           test -f index.html
@@ -31,29 +55,43 @@ jobs:
           test -d data
 
       - name: Instalar dependencias
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           npm install --no-audit --no-fund
-          npm install three@0.128.0 pako@2.1.0 @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7 --no-save --no-audit --no-fund
+          npm install three@0.128.0 pako@2.1.0 \
+            @capacitor/core@7 \
+            @capacitor/cli@7 \
+            @capacitor/android@7 \
+            --no-save --no-audit --no-fund
 
       - name: Preparar archivos Android
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
+          rm -rf www
           mkdir -p www/vendor
+
           cp index.html www/
           cp -a css js data www/
-          cp node_modules/three/build/three.min.js www/vendor/
-          cp node_modules/pako/dist/pako.min.js www/vendor/
 
-          test -f www/index.html
-          test -f www/css/styles.css
-          test -f www/js/main.js
-          test -f www/data/world-map.js
-          test -f www/vendor/three.min.js
-          test -f www/vendor/pako.min.js
+          cp node_modules/three/build/three.min.js \
+            www/vendor/
+
+          cp node_modules/pako/dist/pako.min.js \
+            www/vendor/
+
+          test -s www/index.html
+          test -s www/css/styles.css
+          test -s www/js/main.js
+          test -s www/vendor/three.min.js
+          test -s www/vendor/pako.min.js
 
       - name: Configurar Capacitor
+        working-directory: ${{ steps.project.outputs.dir }}
         run: |
           if [ ! -f capacitor.config.json ]; then
-            npx cap init "Mundo 4399km" com.nexusnk.mundo --web-dir www
+            npx cap init "Mundo 4399km" \
+              com.nexusnk.mundo \
+              --web-dir www
           fi
 
           if [ ! -d android ]; then
@@ -63,7 +101,7 @@ jobs:
           npx cap sync android
 
       - name: Compilar APK
-        working-directory: android
+        working-directory: ${{ steps.project.outputs.dir }}/android
         run: |
           chmod +x gradlew
           ./gradlew --no-daemon assembleDebug
@@ -72,6 +110,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Mundo-4399KM-APK
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ steps.project.outputs.dir }}/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
